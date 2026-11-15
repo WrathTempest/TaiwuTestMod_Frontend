@@ -1,4 +1,10 @@
-﻿using HarmonyLib;
+﻿using CharacterDataMonitor;
+using Config;
+using Game.Views.Combat;
+using GameData.Domains.Character.Display;
+using GameData.Domains.CombatSkill;
+using GameData.Domains.Item.Display;
+using HarmonyLib;
 using Spine.Unity;
 using System;
 using System.Collections.Generic;
@@ -7,13 +13,9 @@ using System.Text;
 using System.Threading.Tasks;
 using TaiwuModdingLib.Core.Plugin;
 using TaiwuTestMod_Frontend.Utils;
-using GameData.Domains.Character.Display;
-using GameData.Domains.Item.Display;
+using TMPro;
 using UICommon.Character;
 using UnityEngine;
-using Config;
-using CharacterDataMonitor;
-using TMPro;
 
 namespace TaiwuTestMod_Frontend
 {
@@ -41,6 +43,18 @@ namespace TaiwuTestMod_Frontend
             LoadConfigData();
         }
 
+        public override void OnLoadedArchiveData()
+        {
+            base.OnLoadedArchiveData();
+            LoadConfigData();
+
+        }
+
+        public override void OnEnterNewWorld()
+        {
+            base.OnEnterNewWorld();
+            LoadConfigData();
+        }
         public static void InitializeModConfig()
         {
             ModConfigData = DataFileHandler.LoadAllJsons();
@@ -51,8 +65,7 @@ namespace TaiwuTestMod_Frontend
             InitializeModConfig();
             DataFileHandler.LoadAndMergeAll();
             
-            
-            
+                   
         }
         //force unlock all buildings
         public static void UnlockBuildingList()
@@ -106,9 +119,9 @@ namespace TaiwuTestMod_Frontend
             }
         }
 
-        [HarmonyPatch(typeof(UI_Combat), "InitSkeleton")]
+        [HarmonyPatch(typeof(ViewCombat), "InitSkeleton")]
         [HarmonyPrefix]
-        public static void ChangeSkeleton(UI_Combat __instance, SkeletonAnimation skeleton, bool isAlly, int charId, bool isMainCharacter)
+        public static void ChangeSkeleton(ViewCombat __instance, SkeletonAnimation skeleton, bool isAlly, int charId, bool isMainCharacter)
         {
             Debug.LogWarning($"In InitSkeleton Patch!");
             if (!isMainCharacter) return;
@@ -126,9 +139,9 @@ namespace TaiwuTestMod_Frontend
 
         }
 
-        [HarmonyPatch(typeof(UI_Combat), "TryGetBossConfig")]
+        [HarmonyPatch(typeof(ViewCombat), "TryGetBossConfig")]
         [HarmonyPostfix]
-        public static void BossPreload(UI_Combat __instance, int charId, ref bool __result)
+        public static void BossPreload(ViewCombat __instance, int charId, ref bool __result)
         {
             if (!IsBossEnabled())
             {
@@ -156,18 +169,20 @@ namespace TaiwuTestMod_Frontend
 
         }
 
-        [HarmonyPatch(typeof(UI_CharacterMenuInfo), "UpdateAge")]
+        [HarmonyPatch(typeof(CharacterAvatarArea), "UpdateAge")]
         [HarmonyPostfix]
         [HarmonyPriority(0)]
-        public static void UpdateAge(UI_CharacterMenuInfo __instance)
+        public static void UpdateAge(CharacterAvatarArea __instance)
         {
             if (!SetImmortal) return;
             AgeHealthMonitor _ageHealthMonitor = Helpers.GetPrivateField<AgeHealthMonitor>(__instance, "_ageHealthMonitor");
             if (_ageHealthMonitor.CharacterId != SingletonObject.getInstance<BasicGameData>().TaiwuCharId) return;
             if (!Character.Instance[_ageHealthMonitor.TemplateId].HideAge) return;
             //Debug.LogWarning($"In UpdateAge Patch!");
-            MouseTipDisplayer ageMouseTip = __instance.CGet<MouseTipDisplayer>("AgeTips");
-            __instance.CGet<TextMeshProUGUI>("Age").text = "<color=#fda63a>Immortal</color>";
+            TooltipInvoker ageMouseTip = Helpers.GetPrivateField<TooltipInvoker>(__instance, "ageTips");
+            TextMeshProUGUI age = Helpers.GetPrivateField<TextMeshProUGUI>(__instance, "age");
+            age.text = "<color=#fda63a>Immortal</color>";
+            Helpers.SetPrivateField<TextMeshProUGUI>(__instance, "age", age);
             ageMouseTip.enabled = false;
         }
 
@@ -186,6 +201,50 @@ namespace TaiwuTestMod_Frontend
             Debug.LogWarning($"End GetCharHideAge Patch!");
         }
 
+        //[HarmonyPatch(typeof(CommonUtils), "GetSpecialEffectDescInternal")]
+        //[HarmonyPrefix]
+        //[HarmonyPriority(0)]
+        //public static bool TestDesc(CombatSkillEffectDescriptionDisplayData effectDescription, bool autoCheckBoss, int index, int countByLast, ref string __result)
+        //{
+
+        //    SpecialEffectItem config = SpecialEffect.Instance[effectDescription.EffectId];
+
+        //    Debug.LogWarning($"Effect ID: {effectDescription.EffectId}");
+        //    Debug.LogWarning($"Config null: {config == null}");
+
+        //    if (config == null)
+        //    {
+        //        __result =  string.Empty;
+        //        return false;
+        //    }
+                
+
+        //    Debug.LogWarning($"Desc null: {config.Desc == null}");
+        //    Debug.LogWarning($"Desc length: {config.Desc?.Length ?? -1}");
+        //    Debug.LogWarning($"Index: {index}");
+        //    Debug.LogWarning($"CountByLast: {countByLast}");
+
+        //    if (config.Desc == null || config.Desc.Length == 0)
+        //    {
+        //        __result = string.Empty;
+        //        return false;
+        //    }
+
+        //    index = countByLast > 0
+        //        ? config.Desc.Length - countByLast
+        //        : index;
+
+        //    index = Mathf.Clamp(index, 0, config.Desc.Length - 1);
+
+        //    string[] descSource = config.Desc;
+
+        //    Debug.LogWarning($"Selected array length: {descSource.Length}");
+        //    Debug.LogWarning($"Final index: {index}");
+
+        //    __result =  descSource[index];
+        //    return false;
+        //}
+
         public static bool IsBossEnabled()
         {
             if (BossID < 0 || BossID >= Config.Boss.Instance.Count || Config.Boss.Instance[BossID] == null) return false;
@@ -194,21 +253,21 @@ namespace TaiwuTestMod_Frontend
 
         public static bool IsBoss(short templateId)
         {
-            if (UI_Combat.CharId2BossId.ContainsKey(templateId)) return true;
+            if (ViewCombat.CharId2BossId.ContainsKey(templateId)) return true;
             return false;
         }
 
         public static void RefreshCharId2BossId()
         {
             //reset
-            UI_Combat.CharId2BossId.Clear();
+            ViewCombat.CharId2BossId.Clear();
             sbyte bossId = 0;
             while ((int)bossId < Config.Boss.Instance.Count)
             {
                 short[] charIdList = Config.Boss.Instance[bossId].CharacterIdList;
                 foreach (short charId in charIdList)
                 {
-                    UI_Combat.CharId2BossId[charId] = bossId;
+                    ViewCombat.CharId2BossId[charId] = bossId;
                 }
                 bossId += 1;
             }
@@ -217,19 +276,19 @@ namespace TaiwuTestMod_Frontend
         public static void AppendTemplateId2BossID(short templateId)
         {
             //reset
-            if (UI_Combat.CharId2BossId.ContainsKey(templateId) && UI_Combat.CharId2BossId[templateId] == BossID) return;
-            UI_Combat.CharId2BossId.Clear();
+            if (ViewCombat.CharId2BossId.ContainsKey(templateId) && ViewCombat.CharId2BossId[templateId] == BossID) return;
+            ViewCombat.CharId2BossId.Clear();
             sbyte bossId = 0;
             while ((int)bossId < Config.Boss.Instance.Count)
             {
                 short[] charIdList = Config.Boss.Instance[bossId].CharacterIdList;
                 foreach (short charId in charIdList)
                 {
-                    UI_Combat.CharId2BossId[charId] = bossId;
+                    ViewCombat.CharId2BossId[charId] = bossId;
                 }
                 bossId += 1;
             }
-            UI_Combat.CharId2BossId[templateId] = (sbyte)BossID;
+            ViewCombat.CharId2BossId[templateId] = (sbyte)BossID;
             foreach (short id in Config.Boss.Instance[BossID].CharacterIdList)
             {
                 Config.CharacterItem charConfig = Config.Character.Instance[id];

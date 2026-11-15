@@ -1,16 +1,19 @@
 ﻿using Config;
 using Config.Common;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
+using UnityEngine;
 
 namespace TaiwuTestMod_Frontend.Utils
 {
     internal class ConfigHandler
     {
+        private static readonly Dictionary<Type, int> VanillaLastTemplateIds = new Dictionary<Type, int>();
         public static T Get<T>() where T : class, IConfigData
         {
             foreach (var item in ConfigCollection.Items)
@@ -20,27 +23,161 @@ namespace TaiwuTestMod_Frontend.Utils
             }
             return null;
         }
-        public static void MergeListsByTemplateId(object originalListObj, object incomingListObj, Type itemType)
+        private static void ValidateTemplateIds(
+    IList originalList,
+    IList incomingList,
+    FieldInfo templateIdField,
+    Type itemType)
         {
-            var originalList = originalListObj as System.Collections.IList;
-            var incomingList = incomingListObj as System.Collections.IList;
+            // Capture the vanilla ID boundary only once per config type.
+            if (!VanillaLastTemplateIds.ContainsKey(itemType))
+            {
+                int lastVanillaId = -1;
+
+                foreach (var item in originalList)
+                {
+                    if (item == null)
+                        continue;
+
+                    object rawId = templateIdField.GetValue(item);
+
+                    if (rawId == null)
+                        continue;
+
+                    int id = Convert.ToInt32(rawId);
+
+                    if (id > lastVanillaId)
+                        lastVanillaId = id;
+                }
+
+                VanillaLastTemplateIds[itemType] = lastVanillaId;
+
+                Debug.LogWarning(
+                    $"[Template Validation] {itemType.Name}: " +
+                    $"Last vanilla TemplateId = {lastVanillaId}, " +
+                    $"expected first custom ID = {lastVanillaId + 1}");
+            }
+
+            int expectedStart = VanillaLastTemplateIds[itemType] + 1;
+
+            // Existing IDs are replacements, not new additions.
+            HashSet<int> existingIds = new HashSet<int>();
+
+            foreach (var item in originalList)
+            {
+                if (item == null)
+                    continue;
+
+                object rawId = templateIdField.GetValue(item);
+
+                if (rawId != null)
+                    existingIds.Add(Convert.ToInt32(rawId));
+            }
+
+            List<int> newIds = new List<int>();
+            HashSet<int> incomingIds = new HashSet<int>();
+
+            foreach (var item in incomingList)
+            {
+                if (item == null)
+                    continue;
+
+                object rawId = templateIdField.GetValue(item);
+
+                if (rawId == null)
+                    continue;
+
+                int id = Convert.ToInt32(rawId);
+
+                // Check for duplicates inside the incoming JSON.
+                if (!incomingIds.Add(id))
+                {
+                    Debug.LogWarning(
+                        $"[Template Validation] {itemType.Name}: " +
+                        $"Duplicate TemplateId {id} in incoming data!");
+                }
+
+                // Ignore existing IDs because they are replacements.
+                if (!existingIds.Contains(id))
+                    newIds.Add(id);
+            }
+
+            if (newIds.Count == 0)
+            {
+                Debug.LogWarning(
+                    $"[Template Validation] {itemType.Name}: " +
+                    "No new entries to validate.");
+
+                return;
+            }
+
+            newIds.Sort();
+
+            bool valid = true;
+
+            for (int i = 0; i < newIds.Count; i++)
+            {
+                int expectedId = expectedStart + i;
+                int actualId = newIds[i];
+
+                if (actualId != expectedId)
+                {
+                    valid = false;
+
+                    Debug.LogWarning(
+                        $"[Template Validation] {itemType.Name}: " +
+                        $"Expected TemplateId {expectedId}, but found {actualId}!");
+                }
+            }
+
+            if (valid)
+            {
+                Debug.LogWarning(
+                    $"[Template Validation] {itemType.Name}: " +
+                    $"All {newIds.Count} custom entries have sequential IDs " +
+                    $"({newIds[0]} - {newIds[newIds.Count - 1]}).");
+            }
+            else
+            {
+                Debug.LogWarning(
+                    $"[Template Validation] {itemType.Name}: " +
+                    "Custom TemplateId validation FAILED!");
+            }
+        }
+        public static void MergeListsByTemplateId(
+    object originalListObj,
+    object incomingListObj,
+    Type itemType)
+        {
+            var originalList = originalListObj as IList;
+            var incomingList = incomingListObj as IList;
 
             if (originalList == null || incomingList == null)
                 return;
 
-            // 🔍 Get TemplateId field
-            var field = itemType.GetField("TemplateId", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            var field = itemType.GetField(
+                "TemplateId",
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Instance);
 
             if (field == null)
-                throw new Exception($"Type {itemType.Name} has no TemplateId field");
+                throw new Exception(
+                    $"TemplateId field not found in {itemType.Name}");
 
-            // 🔧 Build lookup
+            // NEW: Validate incoming custom TemplateIds before merging.
+            ValidateTemplateIds(
+                originalList,
+                incomingList,
+                field,
+                itemType);
+
             var lookup = new Dictionary<object, int>();
 
             for (int i = 0; i < originalList.Count; i++)
             {
                 var id = field.GetValue(originalList[i]);
-                //UnityEngine.Debug.LogWarning($"Original Template ID: {id}");
+
                 if (id != null && !lookup.ContainsKey(id))
                     lookup[id] = i;
             }
@@ -48,11 +185,10 @@ namespace TaiwuTestMod_Frontend.Utils
             int added = 0;
             int replaced = 0;
 
-            // 🔄 Merge
             foreach (var item in incomingList)
             {
                 var id = field.GetValue(item);
-                //UnityEngine.Debug.LogWarning($"ModConfig Template ID: {id}");
+
                 if (id == null)
                     continue;
 
@@ -68,7 +204,8 @@ namespace TaiwuTestMod_Frontend.Utils
                 }
             }
 
-            UnityEngine.Debug.LogWarning($"[Merge] {itemType.Name} → Added: {added}, Replaced: {replaced}");
+            Debug.LogWarning(
+                $"[Merge] {itemType.Name} → Added: {added}, Replaced: {replaced}");
         }
         public static void MergeAllConfigs(Dictionary<string, object> loadedData)
         {

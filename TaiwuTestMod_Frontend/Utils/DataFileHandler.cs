@@ -13,6 +13,13 @@ namespace TaiwuTestMod_Frontend.Utils
 {
     public static class DataFileHandler
     {
+        private static readonly JsonSerializerSettings DumpSettings =
+        new JsonSerializerSettings
+        {
+            ContractResolver = new ConfigContractResolver(),
+            ReferenceLoopHandling = ReferenceLoopHandling.Ignore,
+            Formatting = Formatting.Indented
+        };
         private static string pluginDir = TaiwuTestMod_FrontendPlugin.pluginDir;
         // 🔧 Change this if you want a different folder name
         public static string FolderName = "ModConfig";
@@ -290,7 +297,7 @@ namespace TaiwuTestMod_Frontend.Utils
 
                 var path = GetFilePath(typeof(T));
 
-                string json = JsonConvert.SerializeObject(data, Newtonsoft.Json.Formatting.Indented);
+                string json = JsonConvert.SerializeObject(data, DumpSettings);
 
                 File.WriteAllText(path, json);
             }
@@ -312,7 +319,7 @@ namespace TaiwuTestMod_Frontend.Utils
 
                 var path = Path.Combine(FullFolderPath, $"{fileName}.json");
 
-                string json = JsonConvert.SerializeObject(data, Newtonsoft.Json.Formatting.Indented);
+                string json = JsonConvert.SerializeObject(data, DumpSettings);
 
                 File.WriteAllText(path, json);
             }
@@ -468,7 +475,7 @@ namespace TaiwuTestMod_Frontend.Utils
                         string path = Path.Combine(folder, fileName + ".json");
 
                         // 💾 Serialize
-                        string json = JsonConvert.SerializeObject(data, Newtonsoft.Json.Formatting.Indented);
+                        string json = JsonConvert.SerializeObject(data, DumpSettings);
 
                         File.WriteAllText(path, json);
 
