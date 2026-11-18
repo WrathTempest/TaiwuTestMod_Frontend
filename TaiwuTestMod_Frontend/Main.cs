@@ -1,10 +1,15 @@
 ﻿using CharacterDataMonitor;
 using Config;
+using Game.Components.Character;
+using Game.Views.CharacterMenu.Team;
 using Game.Views.Combat;
+using Game.Views.Select;
 using GameData.Domains.Character.Display;
 using GameData.Domains.CombatSkill;
 using GameData.Domains.Item.Display;
+using GameData.Domains.World;
 using HarmonyLib;
+using Spine;
 using Spine.Unity;
 using System;
 using System.Collections.Generic;
@@ -16,6 +21,7 @@ using TaiwuTestMod_Frontend.Utils;
 using TMPro;
 using UICommon.Character;
 using UnityEngine;
+using TaiwuTestMod_Frontend.BossAnimPatches;
 
 namespace TaiwuTestMod_Frontend
 {
@@ -31,6 +37,7 @@ namespace TaiwuTestMod_Frontend
         public static float PlayerScale = 1f;
         public static int BossID = 14;
         public static bool SetImmortal = false;
+        public static bool DumpJson = false;
 
         private Harmony harmony;
 
@@ -38,8 +45,12 @@ namespace TaiwuTestMod_Frontend
         {
             Debug.LogWarning($"Loading FrontEnd Plugin!");
             this.harmony = Harmony.CreateAndPatchAll(typeof(TaiwuTestMod_FrontendPlugin), null);
+            harmony.PatchAll(typeof(BossCast));
             pluginDir = ModManager.GetModInfo(base.ModIdStr).DirectoryName;
-            //DataFileHandler.DumpAllConfigs();
+            if (DumpJson)
+            {
+               DataFileHandler.DumpAllConfigs();
+            }
             LoadConfigData();
         }
 
@@ -101,6 +112,7 @@ namespace TaiwuTestMod_Frontend
         public override void OnModSettingUpdate()
         {
             ModManager.GetSetting(base.ModIdStr, "BossID", ref BossID);
+            ModManager.GetSetting(base.ModIdStr, "DumpJson", ref DumpJson);
             ModManager.GetSetting(base.ModIdStr, "PlayerScaleInput", ref PlayerScaleInput);
             ModManager.GetSetting(base.ModIdStr, "SetImmortal", ref SetImmortal);
             PlayerScale = float.TryParse(PlayerScaleInput, out PlayerScale) ? PlayerScale : 1f;
@@ -116,6 +128,78 @@ namespace TaiwuTestMod_Frontend
             if (flag)
             {
                 this.harmony.UnpatchSelf();
+            }
+        }
+
+        //Patch for release version so that there is no crash when reverting from being a boss
+        [HarmonyPatch(typeof(CombatAnimationUtils), nameof(CombatAnimationUtils.UpdateSkeletonWeapon))]
+        [HarmonyPrefix]
+        public static bool UpdateSkeletonPatch(ISkeletonAnimation skeleton, int weaponTemplateId)
+        {
+            // Skip the original method if the skeleton is unavailable.
+            if (skeleton == null || skeleton.Skeleton == null)
+                return false;
+
+            WeaponItem configData = Weapon.Instance[weaponTemplateId];
+
+            if (configData == null)
+                return false;
+
+            SetWeaponAttachment(skeleton, "Weapons_L", configData.CombatPictureL);
+            SetWeaponAttachment(skeleton, "Weapons_R", configData.CombatPictureR);
+
+            // Skip the original method.
+            return false;
+        }
+
+        private static void SetWeaponAttachment(
+        ISkeletonAnimation skeleton,
+        string slotName,
+        string attachmentName)
+        {
+            Skeleton spineSkeleton = skeleton.Skeleton;
+
+            Slot slot = spineSkeleton.FindSlot(slotName);
+
+            // The skeleton might not even have this weapon slot.
+            if (slot == null)
+                return;
+
+            // Handle empty attachment names.
+            if (string.IsNullOrEmpty(attachmentName))
+            {
+                slot.Attachment = null;
+                return;
+            }
+
+            // Check whether the attachment exists in the current skeleton.
+            Attachment attachment = spineSkeleton.GetAttachment(
+                slotName,
+                attachmentName
+            );
+
+            // Check whether the game provides an external attachment.
+            Attachment externAttachment = skeleton.GetExternAttachment(
+                slotName,
+                attachmentName
+            );
+
+            if (attachment != null)
+            {
+                // Normal attachment exists.
+                spineSkeleton.SetAttachment(slotName, attachmentName);
+            }
+            else if (externAttachment == null)
+            {
+                // Neither the normal nor external attachment exists.
+                // Hide the weapon instead of throwing an exception.
+                slot.Attachment = null;
+            }
+
+            // Preserve the original external attachment override.
+            if (externAttachment != null)
+            {
+                slot.Attachment = externAttachment;
             }
         }
 
@@ -175,10 +259,10 @@ namespace TaiwuTestMod_Frontend
         public static void UpdateAge(CharacterAvatarArea __instance)
         {
             if (!SetImmortal) return;
+            Debug.LogWarning($"In UpdateAge Patch!");
             AgeHealthMonitor _ageHealthMonitor = Helpers.GetPrivateField<AgeHealthMonitor>(__instance, "_ageHealthMonitor");
             if (_ageHealthMonitor.CharacterId != SingletonObject.getInstance<BasicGameData>().TaiwuCharId) return;
-            if (!Character.Instance[_ageHealthMonitor.TemplateId].HideAge) return;
-            //Debug.LogWarning($"In UpdateAge Patch!");
+            if (!Character.Instance[_ageHealthMonitor.TemplateId].HideAge) return;       
             TooltipInvoker ageMouseTip = Helpers.GetPrivateField<TooltipInvoker>(__instance, "ageTips");
             TextMeshProUGUI age = Helpers.GetPrivateField<TextMeshProUGUI>(__instance, "age");
             age.text = "<color=#fda63a>Immortal</color>";
@@ -201,6 +285,108 @@ namespace TaiwuTestMod_Frontend
             Debug.LogWarning($"End GetCharHideAge Patch!");
         }
 
+        [HarmonyPatch(typeof(UI_CharacterMenuTeam), "UpdateCharInfoState")]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void HideAgePatch(UI_CharacterMenuTeam __instance, int charId, Refers charRefers)
+        {
+            Debug.LogWarning($"In UpdateCharInfoState Patch!");
+            if (charId != SingletonObject.getInstance<BasicGameData>().TaiwuCharId) return;
+            if (!SetImmortal) return;
+            TextMeshProUGUI ageLabel = charRefers.CGet<TextMeshProUGUI>("AgeLabel");
+            ageLabel.text = "<color=#fda63a>Immortal</color>";
+        }
+
+        [HarmonyPatch(typeof(CharacterAge), nameof(CharacterAge.FillElement))]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void HideAgePatch(CharacterAge __instance)
+        {
+            Debug.LogWarning($"In FillElement Patch!");
+            AgeHealthMonitor Item = Helpers.GetPrivateProperty<AgeHealthMonitor>(__instance, "Item");
+            if (Item.CharacterId != SingletonObject.getInstance<BasicGameData>().TaiwuCharId) return;
+            if (!SetImmortal) return;
+            TextMeshProUGUI _ageLabel = Helpers.GetPrivateField<TextMeshProUGUI>(__instance, "_ageLabel");
+            _ageLabel.text = "<color=#fda63a>Immortal</color>";
+        }
+
+
+        //only these patches seem to work now in release version
+        [HarmonyPatch(typeof(ViewCharacterMenuTeam), "GetAgeDisplayString")]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void SetAgeTip(ViewCharacterMenuTeam __instance, GroupCharDisplayData data, ref string __result)
+        {
+            if (data.CharacterId != SingletonObject.getInstance<BasicGameData>().TaiwuCharId) return;
+            if (!SetImmortal) return;
+            Debug.LogWarning($"In Team.GetAgeDisplayString Patch!");
+            __result = "-";
+        }
+
+        [HarmonyPatch(typeof(CharacterCircle), "SetAgeTip")]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void SetAgeTip(CharacterCircle __instance, CharacterDisplayData displayData)
+        {
+            if (__instance == null) return;
+            if (displayData == null) return;
+            if (!SetImmortal) return;
+
+            var gameData = SingletonObject.getInstance<BasicGameData>();
+            if (gameData == null) return;
+
+            if (displayData.CharacterId != gameData.TaiwuCharId) return;
+
+            TooltipInvoker ageTip = null;
+
+            try
+            {
+                ageTip = Helpers.GetPrivateField<TooltipInvoker>(__instance, "ageTip");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"Failed to retrieve ageTip field: {ex}");
+                return;
+            }
+
+            if (ageTip == null) return;
+
+            Debug.LogWarning("In SetAgeTip Patch!");
+            ageTip.enabled = false;
+        }
+
+        [HarmonyPatch(typeof(CharacterCircle), "SetBirthAndAge")]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void SetBirthAndAge(CharacterCircle __instance, CharacterDisplayData displayData)
+        {
+            if (__instance == null) return;
+            if (displayData == null) return;
+            if (!SetImmortal) return;
+
+            var gameData = SingletonObject.getInstance<BasicGameData>();
+            if (gameData == null) return;
+
+            if (displayData.CharacterId != gameData.TaiwuCharId) return;
+
+            TextMeshProUGUI age = Helpers.GetPrivateField<TextMeshProUGUI>(__instance, "age");
+            TextMeshProUGUI birth = Helpers.GetPrivateField<TextMeshProUGUI>(__instance, "birth");
+
+            if (age == null || birth == null) return;
+
+            Debug.LogWarning("In SetBirthAndAge Patch!");
+            age.text = "<color=#fda63a>Immortal</color>";
+            birth.text = "-";
+        }
+
+        [HarmonyPatch(typeof(ChallengeModeData), nameof(ChallengeModeData.ApplyChallengeModeBuildingWorkHard))]
+        [HarmonyPostfix]
+        [HarmonyPriority(0)]
+        public static void FastBuilding(ChallengeModeData __instance, ref int needProgress)
+        {
+            needProgress = 0;
+        }
+
         //[HarmonyPatch(typeof(CommonUtils), "GetSpecialEffectDescInternal")]
         //[HarmonyPrefix]
         //[HarmonyPriority(0)]
@@ -217,7 +403,7 @@ namespace TaiwuTestMod_Frontend
         //        __result =  string.Empty;
         //        return false;
         //    }
-                
+
 
         //    Debug.LogWarning($"Desc null: {config.Desc == null}");
         //    Debug.LogWarning($"Desc length: {config.Desc?.Length ?? -1}");
