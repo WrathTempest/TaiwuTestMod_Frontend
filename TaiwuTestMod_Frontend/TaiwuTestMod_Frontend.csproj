@@ -113,6 +113,7 @@
     <Compile Include="Utils\ConfigHandler.cs" />
     <Compile Include="Utils\DataFileHandler.cs" />
     <Compile Include="Utils\Helpers.cs" />
+    <Compile Include="Utils\ModIdResolver.cs" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="DLL\" />

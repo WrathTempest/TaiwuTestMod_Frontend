@@ -44,13 +44,11 @@ namespace TaiwuTestMod_Frontend
         public override void Initialize()
         {
             Debug.LogWarning($"Loading FrontEnd Plugin!");
+            ModIdResolver.Log = s => Debug.LogWarning(s);
             this.harmony = Harmony.CreateAndPatchAll(typeof(TaiwuTestMod_FrontendPlugin), null);
             harmony.PatchAll(typeof(BossCast));
             pluginDir = ModManager.GetModInfo(base.ModIdStr).DirectoryName;
-            if (DumpJson)
-            {
-               DataFileHandler.DumpAllConfigs();
-            }
+            DataFileHandler.DumpAllConfigs();
             LoadConfigData();
         }
 

@@ -81,10 +81,17 @@ namespace TaiwuTestMod_Frontend.BossAnimPatches
             }
         }
     }
+
     public static class BossCast
     {
         const short SentinelBase = 30000;
         const string FallbackPrepareAsset = "boss6";
+
+        // Same boss6 fallback the backend uses for prepare animations.
+        const string FallbackPrepareBase = "S_boss6_C_007";
+
+        // Must match the backend list.
+        static readonly string[] WeaponFixes = { "_flute" };
 
         public class SourceConfig
         {
@@ -152,9 +159,23 @@ namespace TaiwuTestMod_Frontend.BossAnimPatches
             AccessTools.FieldRefAccess<ViewCombat, Dictionary<int, string>>("_loopAniDict");
         static readonly AccessTools.FieldRef<ViewCombat, RectTransform> Holder =
             AccessTools.FieldRefAccess<ViewCombat, RectTransform>("particlePrefabHolder");
-        static readonly Func<ViewCombat, int, SkeletonAnimation> Player = (Func<ViewCombat, int, SkeletonAnimation>)Delegate.CreateDelegate(typeof(Func<ViewCombat, int, SkeletonAnimation>),AccessTools.Method(typeof(ViewCombat), "GetSkeleton"));
+        static readonly Func<ViewCombat, int, SkeletonAnimation> Player =
+            (Func<ViewCombat, int, SkeletonAnimation>)Delegate.CreateDelegate(
+                typeof(Func<ViewCombat, int, SkeletonAnimation>),
+                AccessTools.Method(typeof(ViewCombat), "GetSkeleton"));
         static readonly MethodInfo MiPlayAni = AccessTools.Method(typeof(ViewCombat), "PlayAni");
         static readonly MethodInfo MiTryFinish = AccessTools.Method(typeof(ViewCombat), "TryFinishLoad");
+
+        // Remove a music-weapon suffix such as "_flute" from an animation name.
+        static string StripFix(string n)
+        {
+            for (int k = 0; k < WeaponFixes.Length; k++)
+            {
+                int i = n.IndexOf(WeaponFixes[k], StringComparison.Ordinal);
+                if (i >= 0) return n.Remove(i, WeaponFixes[k].Length);
+            }
+            return n;
+        }
 
         static SourceConfig RegisterSource(string sourceKey, string assetPath, object configItem)
         {
@@ -376,12 +397,26 @@ namespace TaiwuTestMod_Frontend.BossAnimPatches
             }
         }
 
+        // NOTE: aniName is now "ref" so we can rewrite it (strip "_flute" etc.).
+        // The rewritten name is also what the original PlayAni receives when we return true.
         [HarmonyPatch(typeof(ViewCombat), "PlayAni")]
         [HarmonyPrefix]
-        static bool PlayAni_Prefix(ViewCombat __instance, int charId, string aniName, bool loop, ref TrackEntry __result)
+        static bool PlayAni_Prefix(ViewCombat __instance, int charId, ref string aniName, bool loop, ref TrackEntry __result)
         {
             try
             {
+                // Normalize music-weapon suffixed names.
+                if (!string.IsNullOrEmpty(aniName) && !AniRoutes.ContainsKey(aniName))
+                {
+                    string stripped = StripFix(aniName);
+                    if (stripped != aniName &&
+                        (AniRoutes.ContainsKey(stripped) ||
+                         stripped.StartsWith(FallbackPrepareBase, StringComparison.Ordinal)))
+                    {
+                        aniName = stripped;
+                    }
+                }
+
                 Clone activeClone;
                 ActiveCloneByChar.TryGetValue(charId, out activeClone);
 
@@ -457,6 +492,21 @@ namespace TaiwuTestMod_Frontend.BossAnimPatches
             }
         }
 
+        static void RegisterParticle(ViewCombat vc, string name, GameObject prefab)
+        {
+            if (CombatPoolAdaptor.HasObject(name)) return;
+            GameObject po = UnityEngine.Object.Instantiate(prefab, Holder(vc));
+            ParticleNames(vc).Add(name);
+            CombatPoolAdaptor.SetSrcObject(name, po, 0);
+            po.SetActive(false);
+        }
+
+        static void RegisterSound(ViewCombat vc, string name, AudioClip clip)
+        {
+            Dictionary<string, AudioClip> dict = SoundDict(vc);
+            if (!dict.ContainsKey(name)) dict.Add(name, clip);
+        }
+
         static void StartLoad(ViewCombat vc, SourceState src)
         {
             ResLoader.Load<SpecialCombatCharAsset>(
@@ -470,18 +520,23 @@ namespace TaiwuTestMod_Frontend.BossAnimPatches
                     {
                         foreach (var kv in asset.ParticleDict)
                         {
-                            if (CombatPoolAdaptor.HasObject(kv.Key)) continue;
-                            var po = UnityEngine.Object.Instantiate(kv.Value, Holder(vc));
-                            ParticleNames(vc).Add(kv.Key);
-                            CombatPoolAdaptor.SetSrcObject(kv.Key, po, 0);
-                            po.SetActive(false);
+                            // Register under the original name plus every weapon-suffixed
+                            // name (e.g. "Particle_boss10_S_000_flute"). Each name gets
+                            // its own instance so the pool treats them independently.
+                            RegisterParticle(vc, kv.Key, kv.Value);
+                            for (int i = 0; i < WeaponFixes.Length; i++)
+                                RegisterParticle(vc, kv.Key + WeaponFixes[i], kv.Value);
                         }
                     }
 
                     if (asset.AudioDict != null)
                     {
                         foreach (var kv in asset.AudioDict)
-                            if (!SoundDict(vc).ContainsKey(kv.Key)) SoundDict(vc).Add(kv.Key, kv.Value);
+                        {
+                            RegisterSound(vc, kv.Key, kv.Value);
+                            for (int i = 0; i < WeaponFixes.Length; i++)
+                                RegisterSound(vc, kv.Key + WeaponFixes[i], kv.Value);
+                        }
                     }
 
                     src.Ready = true;
